@@ -59,8 +59,8 @@ export class MCSManagerWebSocketIO {
     }
 
     this.connect = io.connect(wsUrl, {
-      // 优先 websocket，长期连接下比 xhr 轮询稳定；轮询仅作兜底
-      transports: ['websocket', 'polling'],
+      // 保持 socket.io 默认传输顺序：先用 polling 握手再升级 websocket。
+      // 强制 websocket 优先时，daemon 若在只认轮询的代理后面会连不上，导致收不到实例控制台输出
       multiplex: false,
       reconnectionDelayMax: 1000 * 3,
       timeout: 1000 * 3,
