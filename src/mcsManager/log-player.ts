@@ -28,6 +28,9 @@ const ARK_JOIN_REG =
   /^(?:\[[^\]]*\]\[[^\]]*\][^:]*:\s*)?(.+?)\s*\[UniqueNetId:[^\]]*\]\s*joined this ARK/i;
 const ARK_QUIT_REG =
   /^(?:\[[^\]]*\]\[[^\]]*\][^:]*:\s*)?(.+?)\s*\[UniqueNetId:[^\]]*\]\s*left this ARK/i;
+// 方舟聊天：`[时间戳][线程]日期_时间: 玩家名 (游戏内名字): 内容`
+const ARK_CHAT_REG =
+  /^\[\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}:\d{3}\]\[\s*\d+\]\s*\d{4}\.\d{2}\.\d{2}_\d{2}\.\d{2}\.\d{2}:\s*(.+?)\s*\(([^()]+)\):\s*(.+)$/;
 const CHAT_ANGLE_REG = /^<([A-Za-z0-9_]{1,16})>\s+(.+)$/;
 const CHAT_COLON_REG = /^([A-Za-z0-9_]{1,16})[：:]\s+(.+)$/;
 
@@ -57,6 +60,16 @@ export function parsePlayerEvent(line: string): ParsedPlayerEvent | null {
   const arkQuitMatch = line.match(ARK_QUIT_REG);
   if (arkQuitMatch) {
     return { type: 'quit', nickname: arkQuitMatch[1].trim() };
+  }
+
+  // 方舟聊天取括号前的玩家名，忽略括号内的游戏内角色名
+  const arkChatMatch = line.match(ARK_CHAT_REG);
+  if (arkChatMatch) {
+    return {
+      type: 'chat',
+      nickname: arkChatMatch[1].trim(),
+      message: arkChatMatch[3].trim(),
+    };
   }
 
   const joinMatch = line.match(JOIN_REG) ?? line.match(JOIN_CN_REG);
