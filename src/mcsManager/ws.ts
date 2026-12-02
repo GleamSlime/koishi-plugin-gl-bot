@@ -20,6 +20,9 @@ export class MCSManagerWebSocketIO {
   // 是否已记录过首条控制台输出（用于确认日志通道打通，只提示一次）
   private receivedFirstStdout = false;
 
+  // 断连期间 socket.io 会持续抛同类错误，累计次数用于抑制刷屏
+  private connectErrorCount = 0;
+
   constructor(
     private readonly ctx: Context,
     private readonly api: MCSManagerAPI,
@@ -56,6 +59,8 @@ export class MCSManagerWebSocketIO {
     }
 
     this.connect = io.connect(wsUrl, {
+      // 优先 websocket，长期连接下比 xhr 轮询稳定；轮询仅作兜底
+      transports: ['websocket', 'polling'],
       multiplex: false,
       reconnectionDelayMax: 1000 * 3,
       timeout: 1000 * 3,
@@ -96,6 +101,7 @@ export class MCSManagerWebSocketIO {
   private onConnect() {
     // 重连后必须重置认证状态，否则断连期间 isAuthenticated 仍为 true
     this.isAuthenticated = false;
+    this.connectErrorCount = 0;
     logger.info(
       `已连接到 MCSManager 实例服务器 [${this.remote.remarks}] - ${this.instance.config.nickname}，开始认证...`,
     );
@@ -116,7 +122,13 @@ export class MCSManagerWebSocketIO {
   }
 
   private onConnectError(error: Error) {
-    logger.error(`连接 MCSManager 实例服务器时出错：${error.message}`);
+    this.connectErrorCount++;
+    // 首次与之后每 30 次各打一条，避免长期断连时刷满日志
+    if (this.connectErrorCount === 1 || this.connectErrorCount % 30 === 0) {
+      logger.error(
+        `连接 MCSManager 实例服务器时出错（第 ${this.connectErrorCount} 次）：${error.message}`,
+      );
+    }
   }
 
   // daemon 推送的实例控制台输出，packet 形如 { status, event, data: { instanceUuid, text } }
@@ -135,7 +147,10 @@ export class MCSManagerWebSocketIO {
     }
 
     logger.debug(
-      `[${this.instance.config.nickname}] instance/stdout: ${text.slice(0, 200)}`,
+      `[${this.instance.config.nickname}] instance/stdout: ${text.slice(
+        0,
+        200,
+      )}`,
     );
 
     this.onConsoleText?.(text);
