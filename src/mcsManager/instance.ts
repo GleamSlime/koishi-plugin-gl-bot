@@ -11,7 +11,6 @@ import { McLogPlayerParser, ParsedPlayerEvent } from './log-player';
 import { MCSManagerPanel } from './panel';
 import {
   MCSManagerQueQiaoYMLConfig,
-  ServiceInstanceConnectAuth,
   ServiceRemoteInstanceItem,
   ServiceRemoteItem,
 } from './type';
@@ -20,9 +19,6 @@ const logger = new Logger('mcsmanager-panel');
 
 export class MCSManagerInstance {
   public isAuthenticated = false;
-
-  // 该实例的 stream 连接认证信息（与实例绑定，缓存避免重复申请）
-  public auth?: ServiceInstanceConnectAuth;
 
   public queQiao: MinecraftQueQiao | null = null;
 

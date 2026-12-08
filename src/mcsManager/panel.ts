@@ -1,4 +1,4 @@
-import { Context, isEmpty, Logger } from 'koishi';
+import { Context, Logger } from 'koishi';
 import { isEqual } from 'lodash';
 
 import { IS_DEV } from '../constants';
@@ -282,27 +282,25 @@ export class MCSManagerPanel {
         return;
       }
 
-      // 逐实例获取认证信息（stream 密码与实例绑定，缓存在实例上避免复用其他实例的凭据）
-      if (isEmpty(instance.auth)) {
-        instance.auth =
-          (await this.api
-            .getServiceInstanceConnectAuth(remote.uuid, uuid)
-            .catch((err: any) => {
-              logger.warn(
-                `[${instance.cfg.config.nickname}] 获取实例流认证信息失败:`,
-                err,
-              );
-              return null;
-            })) ?? undefined;
-      }
+      // stream 密码是 daemon 签发的临时凭据，有效期仅 1 小时且重启后丢失，
+      // 每次重建连接都必须重新申请，不能复用旧密码
+      const auth = await this.api
+        .getServiceInstanceConnectAuth(remote.uuid, uuid)
+        .catch((err: any) => {
+          logger.warn(
+            `[${instance.cfg.config.nickname}] 获取实例流认证信息失败:`,
+            err,
+          );
+          return null;
+        });
 
-      if (instance.auth) {
+      if (auth) {
         const ws = new MCSManagerWebSocketIO(
           this.ctx,
           this.api,
           remote,
           instance.cfg,
-          instance.auth,
+          auth,
           text => instance.handleConsoleText(text),
           () => instance.notifyStreamAuthenticated(),
         );

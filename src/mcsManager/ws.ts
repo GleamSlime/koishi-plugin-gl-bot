@@ -186,8 +186,12 @@ export class MCSManagerWebSocketIO {
       return;
     }
 
+    const reason =
+      typeof pack.data === 'string' ? pack.data : JSON.stringify(pack.data);
     logger.error(
-      `远程实例 ${this.instance.config.nickname} 认证失败，无法建立连接`,
+      `远程实例 ${this.instance.config.nickname} 认证失败，无法建立连接${
+        reason ? `：${reason}` : ''
+      }`,
     );
     this.isAuthenticated = false;
     this.connect.disconnect();
