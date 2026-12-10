@@ -29,7 +29,13 @@ export class MCSManagerPanel {
     public readonly ctx: Context,
     public readonly config: GLBotConfigType,
   ) {
-    this.api = new MCSManagerAPI(ctx.http, config.mcManagerHost);
+    this.api = new MCSManagerAPI(
+      ctx.http,
+      config.mcManagerHost,
+      undefined,
+      config.mcManagerUsername,
+      config.mcManagerPassword,
+    );
   }
 
   async initialize() {
@@ -52,13 +58,13 @@ export class MCSManagerPanel {
 
   // 获取远程服务及其实例列表 [全量] - 来源为 config.mcManagerRemotes
   async handleRemoteServices(insertRemotes?: boolean) {
-    try {
-      const remoteList = this.config.mcManagerRemotes ?? [];
-      const insertList: ServiceRemoteItemCustom[] = [];
+    const remoteList = this.config.mcManagerRemotes ?? [];
+    const insertList: ServiceRemoteItemCustom[] = [];
 
-      for (const remote of remoteList) {
-        if (!remote.available) continue;
+    for (const remote of remoteList) {
+      if (!remote.available) continue;
 
+      try {
         const { mcManagerKey, ...remoteItem } = remote;
         const instanceList = await this.api.getServiceRemoteInstanceList(
           remote.uuid,
@@ -82,37 +88,37 @@ export class MCSManagerPanel {
               ),
           ),
         });
-      }
-
-      if (insertRemotes !== false) {
-        this.remotes.map(remote => {
-          remote.instances.forEach(instance => {
-            instance.dispose();
-          });
-        });
-        this.remotes = insertList;
-      }
-
-      if (insertRemotes !== false) {
-        logger.info(
-          `已获取到 ${
-            this.remotes.length
-          } 个远程节点及其实例 ${this.remotes.reduce(
-            (acc, remote) => acc + remote.instances.length,
-            0,
-          )} 个`,
+      } catch (error) {
+        // 单节点故障不能阻断其他节点的巡检与连接重建
+        logger.warn(
+          `[${remote.remarks || remote.uuid}] 获取节点实例列表失败：${
+            error?.message || error
+          }`,
         );
       }
-
-      return insertList;
-    } catch (error) {
-      // 静默处理网络错误，避免在定时任务中抛出
-      console.debug(
-        'MCSManagerPanel.handleRemoteServices failed:',
-        error.message,
-      );
-      return [];
     }
+
+    if (insertRemotes !== false) {
+      this.remotes.map(remote => {
+        remote.instances.forEach(instance => {
+          instance.dispose();
+        });
+      });
+      this.remotes = insertList;
+    }
+
+    if (insertRemotes !== false) {
+      logger.info(
+        `已获取到 ${
+          this.remotes.length
+        } 个远程节点及其实例 ${this.remotes.reduce(
+          (acc, remote) => acc + remote.instances.length,
+          0,
+        )} 个`,
+      );
+    }
+
+    return insertList;
   }
 
   // 遍历所有远程节点 选择正在运行中的实力 建立远程连接
@@ -134,106 +140,100 @@ export class MCSManagerPanel {
     clearInterval(this.watchRemoteClock as NodeJS.Timeout);
 
     const watchRemoteDelay = IS_DEV ? 60 * 1000 : 60 * 1000;
-    this.watchRemoteClock = setInterval(async () => {
-      try {
-        // 拉取最新实例数据（不自动创建鹊桥、不更新 this.remotes）
-        const newRemotes = await this.handleRemoteServices(false);
-        if (!newRemotes.length) {
-          return;
-        }
-
-        // 对比现有实例状态，处理状态变化
-        for (const newRemote of newRemotes) {
-          const oldRemote = this.remotes.find(r =>
-            isEqual(r.uuid, newRemote.uuid),
-          );
-          if (!oldRemote) {
-            // 配置中新增/启用的节点，直接并入
-            this.remotes.push(newRemote);
-            continue;
-          }
-
-          // 收集新实例 uuid 集合，用于检测被删除的实例
-          const newUuids = new Set(
-            newRemote.instances.map(i => i.cfg.instanceUuid),
-          );
-
-          // 处理状态变化
-          for (const newInstance of newRemote.instances) {
-            const oldInstance = oldRemote.instances.find(i =>
-              isEqual(i.cfg.instanceUuid, newInstance.cfg.instanceUuid),
-            );
-            if (!oldInstance) {
-              // 新建的实例立即并入，无需等待重启即可出现在列表中
-              logger.info(
-                `[${newInstance.cfg.config.nickname}] 发现新实例，已加入管理`,
-              );
-              oldRemote.instances.push(newInstance);
-              continue;
-            }
-
-            const wasRunning = isEqual(
-              oldInstance.cfg.status,
-              RemoteInstanceStatusEnum.RUNNING,
-            );
-            const isRunning = isEqual(
-              newInstance.cfg.status,
-              RemoteInstanceStatusEnum.RUNNING,
-            );
-
-            // 同步最新实例配置
-            oldInstance.cfg = newInstance.cfg;
-
-            if (!wasRunning && isRunning) {
-              // 实例刚启动，尝试连接鹊桥 ws
-              logger.info(
-                `[${newInstance.cfg.config.nickname}] 服务器已启动，尝试连接鹊桥...`,
-              );
-              oldInstance.createQueQiao();
-            } else if (wasRunning && !isRunning) {
-              // 实例已关闭，断开鹊桥 ws 并回收资源
-              logger.info(
-                `[${oldInstance.cfg.config.nickname}] 服务器已关闭，断开鹊桥连接并回收...`,
-              );
-              oldInstance.dispose();
-            }
-          }
-
-          // 回收已从节点删除的实例
-          const removedInstances: MCSManagerInstance[] = [];
-          oldRemote.instances = oldRemote.instances.filter(oldInstance => {
-            if (!newUuids.has(oldInstance.cfg.instanceUuid)) {
-              removedInstances.push(oldInstance);
-              return false;
-            }
-            return true;
-          });
-          removedInstances.forEach(instance => {
-            logger.info(
-              `[${instance.cfg.config.nickname}] 实例已从节点移除，回收资源...`,
-            );
-            instance.dispose();
-          });
-        }
-
-        // 检查所有 RUNNING 实例的 WS 健康状态，断连/认证卡死时自动重建
-        for (const remote of this.remotes) {
-          for (const instance of remote.instances) {
-            if (
-              !isEqual(instance.cfg.status, RemoteInstanceStatusEnum.RUNNING)
-            ) {
-              continue;
-            }
-            await this.createMCSManagerConnection(remote, instance);
-            // 鹊桥 WS 健康兜底：MC 进程重启（实例状态未变）导致 queQiao 断连放弃后自动重建
-            await instance.createQueQiao();
-          }
-        }
-      } catch (error) {
-        // 静默处理定时任务中的网络错误
+    this.watchRemoteClock = setInterval(() => {
+      this.checkRemoteConnections().catch(error => {
         console.debug('MCSManager定时任务执行失败:', error.message);
-      }
+      });
     }, watchRemoteDelay);
+  }
+
+  async checkRemoteConnections() {
+    // 拉取最新实例数据（不自动创建鹊桥、不更新 this.remotes）
+    const newRemotes = await this.handleRemoteServices(false);
+
+    // 对比现有实例状态，处理状态变化
+    for (const newRemote of newRemotes) {
+      const oldRemote = this.remotes.find(r => isEqual(r.uuid, newRemote.uuid));
+      if (!oldRemote) {
+        // 配置中新增/启用的节点，直接并入
+        this.remotes.push(newRemote);
+        continue;
+      }
+
+      // 收集新实例 uuid 集合，用于检测被删除的实例
+      const newUuids = new Set(
+        newRemote.instances.map(i => i.cfg.instanceUuid),
+      );
+
+      // 处理状态变化
+      for (const newInstance of newRemote.instances) {
+        const oldInstance = oldRemote.instances.find(i =>
+          isEqual(i.cfg.instanceUuid, newInstance.cfg.instanceUuid),
+        );
+        if (!oldInstance) {
+          // 新建的实例立即并入，无需等待重启即可出现在列表中
+          logger.info(
+            `[${newInstance.cfg.config.nickname}] 发现新实例，已加入管理`,
+          );
+          oldRemote.instances.push(newInstance);
+          continue;
+        }
+
+        const wasRunning = isEqual(
+          oldInstance.cfg.status,
+          RemoteInstanceStatusEnum.RUNNING,
+        );
+        const isRunning = isEqual(
+          newInstance.cfg.status,
+          RemoteInstanceStatusEnum.RUNNING,
+        );
+
+        // 同步最新实例配置
+        oldInstance.cfg = newInstance.cfg;
+
+        if (!wasRunning && isRunning) {
+          // 实例刚启动，尝试连接鹊桥 ws
+          logger.info(
+            `[${newInstance.cfg.config.nickname}] 服务器已启动，尝试连接鹊桥...`,
+          );
+          oldInstance.createQueQiao();
+        } else if (wasRunning && !isRunning) {
+          // 实例已关闭，断开鹊桥 ws 并回收资源
+          logger.info(
+            `[${oldInstance.cfg.config.nickname}] 服务器已关闭，断开鹊桥连接并回收...`,
+          );
+          oldInstance.dispose();
+        }
+      }
+
+      // 回收已从节点删除的实例
+      const removedInstances: MCSManagerInstance[] = [];
+      oldRemote.instances = oldRemote.instances.filter(oldInstance => {
+        if (!newUuids.has(oldInstance.cfg.instanceUuid)) {
+          removedInstances.push(oldInstance);
+          return false;
+        }
+        return true;
+      });
+      removedInstances.forEach(instance => {
+        logger.info(
+          `[${instance.cfg.config.nickname}] 实例已从节点移除，回收资源...`,
+        );
+        instance.dispose();
+      });
+    }
+
+    // 即使实例列表拉取失败，也要基于缓存配置重建断开的日志流
+    for (const remote of this.remotes) {
+      for (const instance of remote.instances) {
+        if (!isEqual(instance.cfg.status, RemoteInstanceStatusEnum.RUNNING)) {
+          continue;
+        }
+        await this.createMCSManagerConnection(remote, instance);
+        // 鹊桥 WS 健康兜底：MC 进程重启（实例状态未变）导致 queQiao 断连放弃后自动重建
+        await instance.createQueQiao();
+      }
+    }
   }
 
   // 创建远程连接

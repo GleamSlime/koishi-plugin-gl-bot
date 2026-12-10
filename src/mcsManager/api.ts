@@ -24,18 +24,111 @@ export class MCSManagerAPI {
     };
   }
 
+  private refreshingAuth: Promise<boolean> | null = null;
+
   constructor(
     private http: HTTP,
     private baseUrl: string,
     private authCookie?: string,
+    private username?: string,
+    private password?: string,
   ) {}
 
   public send<T>(url: string | URL, config?: HTTP.RequestConfig) {
-    return this.http<T>(url, config);
+    return this.requestWithAuthRetry<T>(url, config, true);
+  }
+
+  private async requestWithAuthRetry<T>(
+    url: string | URL,
+    config: HTTP.RequestConfig | undefined,
+    canRetry: boolean,
+  ) {
+    if (!canRetry || !this.isPanelUrl(url) || this.isAuthPath(url)) {
+      return this.http<T>(url, config);
+    }
+
+    let result;
+    try {
+      result = await this.http<T>(url, config);
+    } catch (error) {
+      if (!this.isForbidden(error)) throw error;
+      const refreshed = await this.refreshAuth();
+      if (!refreshed) throw error;
+      return this.requestWithAuthRetry<T>(
+        url,
+        this.withCurrentAuth(config),
+        false,
+      );
+    }
+
+    // 部分文件接口使用 validateStatus 自行处理错误，403 会作为响应返回
+    if (result.status === 403) {
+      const refreshed = await this.refreshAuth();
+      if (!refreshed) return result;
+      return this.requestWithAuthRetry<T>(
+        url,
+        this.withCurrentAuth(config),
+        false,
+      );
+    }
+
+    return result;
+  }
+
+  private isForbidden(error: any) {
+    return error?.response?.status === 403;
+  }
+
+  private isPanelUrl(url: string | URL) {
+    return String(url).startsWith(this.baseUrl);
+  }
+
+  private isAuthPath(url: string | URL) {
+    const path = String(url).slice(this.baseUrl.length);
+    return path.startsWith('/auth');
+  }
+
+  // 用当前会话信息重建请求头，避免重试继续携带失效 Cookie/token
+  private withCurrentAuth(config: HTTP.RequestConfig = {}): HTTP.RequestConfig {
+    const params = { ...(config.params as Record<string, unknown>) };
+    if ('token' in params && this.userInfo?.token) {
+      params.token = this.userInfo.token;
+    }
+    return {
+      ...config,
+      headers: {
+        ...config.headers,
+        ...this.requestHeaders,
+      },
+      params,
+    };
+  }
+
+  private refreshAuth(): Promise<boolean> {
+    if (!this.username || !this.password) {
+      return Promise.resolve(false);
+    }
+    if (this.refreshingAuth) {
+      return this.refreshingAuth;
+    }
+
+    this.refreshingAuth = this.login(this.username, this.password)
+      .then(async loggedIn => {
+        if (!loggedIn) return false;
+        const userInfo = await this.getUserInfo();
+        return !!userInfo?.token;
+      })
+      .catch(() => false)
+      .finally(() => {
+        this.refreshingAuth = null;
+      });
+    return this.refreshingAuth;
   }
 
   async login(username: string, password: string) {
-    const result = await this.send(`${this.baseUrl}/auth/login`, {
+    this.username = username;
+    this.password = password;
+    const result = await this.http(`${this.baseUrl}/auth/login`, {
       method: 'POST',
       data: {
         username,
@@ -133,22 +226,28 @@ export class MCSManagerAPI {
     remoteUUID: string,
     instanceId: string,
   ): Promise<ServiceInstanceConnectAuth | null> {
-    return (
-      (
-        await this.send<MCManagerPanelResponse<ServiceInstanceConnectAuth>>(
-          `${this.baseUrl}/protected_instance/stream_channel`,
-          {
-            method: 'POST',
-            headers: this.requestHeaders,
-            params: {
-              remote_uuid: remoteUUID,
-              uuid: instanceId,
-              token: this.userInfo.token,
-            },
-          },
-        )
-      ).data.data ?? null
-    );
+    const result = await this.send<
+      MCManagerPanelResponse<ServiceInstanceConnectAuth>
+    >(`${this.baseUrl}/protected_instance/stream_channel`, {
+      method: 'POST',
+      headers: this.requestHeaders,
+      params: {
+        remote_uuid: remoteUUID,
+        uuid: instanceId,
+        token: this.userInfo.token,
+      },
+    });
+
+    const auth = result.data?.data;
+    if (!auth?.password) {
+      throw new Error(
+        MCSManagerAPI.extractError(result) ||
+          `获取实例流认证信息失败（status=${
+            result.data?.status ?? result.status
+          }）`,
+      );
+    }
+    return auth;
   }
 
   async restartRemoteInstance(
@@ -341,7 +440,10 @@ export class MCSManagerAPI {
 
       if (IS_DEV) {
         console.log(
-          `上传分片: offset=${offset}, size=${chunk.length}, progress=${((end / totalSize) * 100).toFixed(1)}%`,
+          `上传分片: offset=${offset}, size=${chunk.length}, progress=${(
+            (end / totalSize) *
+            100
+          ).toFixed(1)}%`,
         );
       }
       const response = await this.send(
@@ -476,34 +578,37 @@ export class MCSManagerAPI {
     target: string,
     page = 0,
     pageSize = 100,
-  ): Promise<{
-    name: string;
-    type: number;
-    size: number;
-    time: number | string;
-  }[]> {
+  ): Promise<
+    {
+      name: string;
+      type: number;
+      size: number;
+      time: number | string;
+    }[]
+  > {
     const result = await this.send<
-      MCManagerPanelResponse<{
-        page: number;
-        pageSize: number;
-        total: number;
-        items: {
-          name: string;
-          type: number;
-          size: number;
-          time: number | string;
-        }[];
-      }> | {
-        page: number;
-        pageSize: number;
-        total: number;
-        items: {
-          name: string;
-          type: number;
-          size: number;
-          time: number | string;
-        }[];
-      }
+      | MCManagerPanelResponse<{
+          page: number;
+          pageSize: number;
+          total: number;
+          items: {
+            name: string;
+            type: number;
+            size: number;
+            time: number | string;
+          }[];
+        }>
+      | {
+          page: number;
+          pageSize: number;
+          total: number;
+          items: {
+            name: string;
+            type: number;
+            size: number;
+            time: number | string;
+          }[];
+        }
     >(`${this.baseUrl}/files/list`, {
       method: 'GET',
       headers: this.requestHeaders,
